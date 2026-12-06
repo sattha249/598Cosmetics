@@ -57,8 +57,8 @@ export function ImageManager({ value, onChange }: { value: ManagedImage[]; onCha
         try {
           const res = await uploadImage(file)
           commit((cur) => cur.map((x) => (x.key === img.key ? { ...x, url: res.url, publicId: res.publicId, uploading: false } : x)))
-        } catch {
-          toast.error(`อัปโหลด ${file.name} ไม่สำเร็จ`)
+        } catch (e) {
+          toast.error(`อัปโหลด ${file.name} ไม่สำเร็จ`, { description: e instanceof Error ? e.message : undefined })
           commit((cur) => cur.filter((x) => x.key !== img.key))
         }
       }),

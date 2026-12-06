@@ -13,11 +13,17 @@ import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router/dom'
 import { Toaster } from 'sonner'
 import { router } from '@/app/router'
+import { ApiError } from '@/lib/api'
 import { AuthProvider } from '@/lib/auth'
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 30_000, refetchOnWindowFocus: false, retry: 1 },
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+      // retry once on network/server errors, never on 4xx (bad input, not found, signed out)
+      retry: (count, err) => count < 1 && !(err instanceof ApiError && err.status >= 400 && err.status < 500),
+    },
   },
 })
 

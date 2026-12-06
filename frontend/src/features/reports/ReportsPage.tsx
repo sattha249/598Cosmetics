@@ -35,7 +35,7 @@ export function ReportsPage() {
       <PageHeader
         eyebrow="รายงาน"
         title="รายงานการขาย"
-        description={data ? `${date(data.range.from.toISOString())} – ${date(new Date(data.range.to.getTime() - 1).toISOString())}` : ' '}
+        description={data ? `${date(data.range.from)} – ${date(new Date(Date.parse(data.range.to) - 1).toISOString())}` : ' '}
         actions={
           <Segmented
             ariaLabel="ช่วงเวลา"

@@ -1,6 +1,7 @@
 /**
- * DEV-ONLY mock data — used to build screens before the backend exists.
- * Deterministic (seeded) so screenshots stay stable. Not real sales data.
+ * DEV-ONLY demo data for a local database (npm run db:demo). Not real sales.
+ * Deterministic (seeded) so screenshots stay stable. Shapes follow the API
+ * contract; prisma/seed-demo.ts writes them into the tables.
  */
 import type {
   BagCondition,
@@ -14,8 +15,8 @@ import type {
   Product,
   ProductType,
   SalesChannel,
-} from '@/lib/types'
-import { bangkokYmd } from '@/lib/format'
+} from '../src/contract.js'
+import { bangkokYmd } from '../src/lib/time.js'
 
 function mulberry32(seed: number) {
   let a = seed
@@ -291,7 +292,7 @@ const PAYMENT_WEIGHTS: ReadonlyArray<readonly [PaymentMethod, number]> = [
 const CARRIERS = ['Kerry Express', 'Flash Express', 'ไปรษณีย์ไทย EMS', 'J&T Express'] as const
 
 const sellable = products
-type Line = Omit<OrderItem, 'id'>
+type Line = Omit<OrderItem, 'id' | 'imageUrl'>
 
 function lineFor(p: Product, qty: number): Line {
   return {
@@ -327,7 +328,8 @@ function historicalBag(): Line {
 const DAYS = 790
 let orderId = 0
 let itemId = 0
-export const orders: Order[] = []
+export type DemoOrder = Omit<Order, 'items'> & { items: Array<Line & { id: number }> }
+export const orders: DemoOrder[] = []
 
 for (let day = DAYS; day >= 0; day--) {
   // demand grows over time with a weekend bump and a year-end season

@@ -1,0 +1,274 @@
+// Database schema — see docs/superpowers/specs/2026-12-05-admin-backoffice-design.md §7
+// Column names are snake_case in the database (@map), camelCase in code.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ProductType {
+  BAG
+  COSMETIC
+  OTHER
+}
+
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum BagCondition {
+  N
+  S
+  A
+  AB
+  B
+  C
+}
+
+enum BagIncludedItem {
+  BOX
+  DUST_BAG
+  RECEIPT
+  AUTH_CARD
+  STRAP
+  LOCK_KEY
+  CERTIFICATE
+  OTHER
+}
+
+enum SalesChannel {
+  INSTAGRAM
+  FACEBOOK
+  LINE
+  TIKTOK
+  SHOPEE
+  LAZADA
+  WALK_IN
+  OTHER
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  SHIPPED
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  PROMPTPAY
+  CREDIT_CARD
+  COD
+  CASH
+  OTHER
+}
+
+enum OrderSource {
+  MANUAL
+  IMPORT
+}
+
+model AdminUser {
+  id           Int       @id @default(autoincrement())
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  name         String
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  importBatches ImportBatch[]
+
+  @@map("admin_users")
+}
+
+model Brand {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  products Product[]
+
+  @@map("brands")
+}
+
+model Product {
+  id          Int           @id @default(autoincrement())
+  sku         String        @unique
+  type        ProductType
+  name        String
+  brandId     Int?          @map("brand_id")
+  description String?
+  price       Decimal       @db.Decimal(12, 2)
+  costPrice   Decimal?      @map("cost_price") @db.Decimal(12, 2)
+  /// CHECK (quantity >= 0) is added in the migration SQL
+  quantity    Int           @default(1)
+  status      ProductStatus @default(ACTIVE)
+  deletedAt   DateTime?     @map("deleted_at") @db.Timestamptz(6)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  brand      Brand?           @relation(fields: [brandId], references: [id])
+  bag        BagDetails?
+  cosmetic   CosmeticDetails?
+  images     ProductImage[]
+  orderItems OrderItem[]
+
+  @@index([type, status])
+  @@index([brandId])
+  @@map("products")
+}
+
+model BagDetails {
+  productId          Int               @id @map("product_id")
+  model              String?
+  conditionGrade     BagCondition      @map("condition_grade")
+  conditionNote      String?           @map("condition_note")
+  serialNo           String?           @map("serial_no")
+  color              String?
+  material           String?
+  size               String?
+  productionYear     Int?              @map("production_year")
+  includedItems      BagIncludedItem[] @default([]) @map("included_items")
+  authenticationNote String?           @map("authentication_note")
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("bag_details")
+}
+
+model CosmeticDetails {
+  productId         Int       @id @map("product_id")
+  sizeLabel         String?   @map("size_label")
+  shade             String?
+  lotNo             String?   @map("lot_no")
+  manufacturedAt    DateTime? @map("manufactured_at") @db.Date
+  expiresAt         DateTime? @map("expires_at") @db.Date
+  fdaNotificationNo String?   @map("fda_notification_no")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("cosmetic_details")
+}
+
+model ProductImage {
+  id        Int      @id @default(autoincrement())
+  productId Int      @map("product_id")
+  url       String
+  publicId  String   @map("public_id")
+  /// lowest sort_order = main image
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@map("product_images")
+}
+
+model Customer {
+  id           Int      @id @default(autoincrement())
+  name         String
+  phone        String?
+  email        String?
+  socialHandle String?  @map("social_handle")
+  address      String?
+  note         String?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  orders Order[]
+
+  @@index([phone])
+  @@map("customers")
+}
+
+model Order {
+  id              Int            @id @default(autoincrement())
+  orderNo         String         @unique @map("order_no")
+  customerId      Int?           @map("customer_id")
+  channel         SalesChannel
+  status          OrderStatus    @default(PENDING)
+  /// date of sale — reports group by this column (Asia/Bangkok)
+  orderedAt       DateTime       @map("ordered_at") @db.Timestamptz(6)
+  paidAt          DateTime?      @map("paid_at") @db.Timestamptz(6)
+  paymentMethod   PaymentMethod? @map("payment_method")
+  subtotal        Decimal        @db.Decimal(12, 2)
+  shippingFee     Decimal        @default(0) @map("shipping_fee") @db.Decimal(12, 2)
+  /// subtotal + shipping_fee
+  total           Decimal        @db.Decimal(12, 2)
+  shippingName    String?        @map("shipping_name")
+  shippingPhone   String?        @map("shipping_phone")
+  shippingAddress String?        @map("shipping_address")
+  carrier         String?
+  trackingNo      String?        @map("tracking_no")
+  note            String?
+  source          OrderSource    @default(MANUAL)
+  importBatchId   Int?           @map("import_batch_id")
+  externalRef     String?        @map("external_ref")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer    Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  importBatch ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+  items       OrderItem[]
+
+  @@unique([channel, externalRef])
+  @@index([orderedAt])
+  @@index([status])
+  @@index([customerId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          Int         @id @default(autoincrement())
+  orderId     Int         @map("order_id")
+  productId   Int?        @map("product_id")
+  /// snapshots at time of sale
+  sku         String?
+  productName String      @map("product_name")
+  productType ProductType @map("product_type")
+  brandName   String?     @map("brand_name")
+  /// CHECK (quantity > 0) is added in the migration SQL
+  quantity    Int
+  unitPrice   Decimal     @map("unit_price") @db.Decimal(12, 2)
+  unitCost    Decimal?    @map("unit_cost") @db.Decimal(12, 2)
+  lineTotal   Decimal     @map("line_total") @db.Decimal(12, 2)
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model ImportBatch {
+  id         Int      @id @default(autoincrement())
+  fileName   String   @map("file_name")
+  sourceNote String?  @map("source_note")
+  importedBy Int?     @map("imported_by")
+  rowCount   Int      @map("row_count")
+  importedAt DateTime @default(now()) @map("imported_at") @db.Timestamptz(6)
+  note       String?
+
+  admin  AdminUser? @relation(fields: [importedBy], references: [id], onDelete: SetNull)
+  orders Order[]
+
+  @@map("import_batches")
+}

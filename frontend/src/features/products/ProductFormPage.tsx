@@ -283,6 +283,7 @@ function ProductForm({ product, initialSku }: { product?: Product; initialSku?: 
       toast.success('ลบสินค้าแล้ว')
       navigate('/products')
     },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'ลบไม่สำเร็จ'),
   })
 
   const onSubmit = handleSubmit(

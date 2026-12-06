@@ -1,312 +1,138 @@
 /**
- * Data access layer. Every screen goes through these functions.
- * Today they read the in-memory mock store; when the Express backend exists,
- * swap each body for a fetch to the API — the signatures stay the same.
+ * Data access layer: one function per API endpoint. Every screen goes
+ * through these. Request and response types come from the shared contract
+ * (backend/src/contract.ts).
+ *
+ * In development the Vite dev server proxies /api and /uploads to the
+ * backend (see vite.config.ts). In production set VITE_API_URL to the API's
+ * origin, e.g. https://api.example.com
  */
-import {
-  byBrand,
-  byChannel,
-  byType,
-  delta,
-  granularityFor,
-  previousRange,
-  rangeFromPreset,
-  revenueOrders,
-  summarize,
-  timeSeries,
-  topProducts,
-  type DateRange,
-  type RangePreset,
-} from '@/lib/analytics'
-import { CHANNEL_LABEL, EXPIRY_WARNING_DAYS, LOW_STOCK_THRESHOLD, PRODUCT_TYPE_LABEL } from '@/lib/constants'
-import { daysUntil } from '@/lib/format'
 import type {
+  ApiErrorBody,
   Brand,
   CustomerSummary,
+  Dashboard,
+  LoginResponse,
   Order,
-  OrderStatus,
+  OrderList,
+  OrderListQuery,
   Product,
+  ProductCounts,
   ProductInput,
-  ProductStatus,
+  ProductListQuery,
   ProductType,
-  SalesChannel,
+  RangePreset,
+  Report,
+  SkuSuggestion,
+  UploadedImage,
 } from '@/lib/types'
-import { brands, customers, deletedProductIds, nextSku, orders, products } from '@/mocks/data'
 
-const latency = (ms = 220) => new Promise((r) => setTimeout(r, ms + Math.random() * 120))
-const clone = <T,>(v: T): T => structuredClone(v)
+export type { Dashboard, Report, SessionUser } from '@/lib/types'
+export type ProductFilters = ProductListQuery
+
+const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')
+export const TOKEN_KEY = '598.token'
+
+/** Error from the API, with the Thai message to show the user */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly fields?: Record<string, string>
+
+  constructor(status: number, body: Partial<ApiErrorBody> | null) {
+    super(body?.error?.message ?? (status === 0 ? 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง' : 'เกิดข้อผิดพลาด ลองใหม่อีกครั้ง'))
+    this.status = status
+    this.code = body?.error?.code ?? 'INTERNAL'
+    this.fields = body?.error?.fields
+  }
+}
+
+let onUnauthorized: (() => void) | null = null
+/** Called when a signed-in request comes back 401 (expired or revoked session) */
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  onUnauthorized = fn
+}
+
+type Query = Record<string, string | number | undefined>
+
+async function request<T>(method: string, path: string, opts: { query?: Query; json?: unknown; form?: FormData } = {}): Promise<T> {
+  const qs = new URLSearchParams()
+  for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== '') qs.set(k, String(v))
+  const url = `${API_URL}${path}${qs.size ? `?${qs}` : ''}`
+
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  const token = localStorage.getItem(TOKEN_KEY)
+  if (token) headers.Authorization = `Bearer ${token}`
+  let body: BodyInit | undefined
+  if (opts.form) body = opts.form
+  else if (opts.json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(opts.json)
+  }
+
+  let res: Response
+  try {
+    res = await fetch(url, { method, headers, body })
+  } catch {
+    throw new ApiError(0, null)
+  }
+  if (res.status === 204) return undefined as T
+  const data: unknown = await res.json().catch(() => null)
+  if (!res.ok) {
+    if (res.status === 401 && token) onUnauthorized?.()
+    throw new ApiError(res.status, data as Partial<ApiErrorBody> | null)
+  }
+  return data as T
+}
 
 // ------------------------------------------------------------------ auth
-export interface SessionUser {
-  id: number
-  name: string
-  email: string
-}
-
-export async function login(email: string, password: string): Promise<{ token: string; user: SessionUser }> {
-  await latency(500)
-  if (!email.includes('@') || password.length < 4) {
-    throw new Error('อีเมลหรือรหัสผ่านไม่ถูกต้อง')
-  }
-  return { token: `mock.${btoa(email)}`, user: { id: 1, name: 'ผู้ดูแลร้าน', email } }
-}
+export const login = (email: string, password: string) =>
+  request<LoginResponse>('POST', '/api/auth/login', { json: { email, password } })
 
 // ------------------------------------------------------------------ products
-export interface ProductFilters {
-  search?: string
-  type?: ProductType | 'ALL'
-  status?: ProductStatus | 'ALL' | 'SOLD_OUT'
-}
+export const listProducts = (f: ProductFilters = {}) =>
+  request<Product[]>('GET', '/api/products', { query: { search: f.search?.trim(), type: f.type, status: f.status } })
 
-const liveProducts = () => products.filter((p) => !deletedProductIds.has(p.id))
+export const productCounts = () => request<ProductCounts>('GET', '/api/products/counts')
 
-export async function listProducts(f: ProductFilters = {}): Promise<Product[]> {
-  await latency()
-  const q = f.search?.trim().toLowerCase()
-  return clone(
-    liveProducts()
-      .filter((p) => !f.type || f.type === 'ALL' || p.type === f.type)
-      .filter((p) => {
-        if (!f.status || f.status === 'ALL') return true
-        if (f.status === 'SOLD_OUT') return p.quantity === 0
-        return p.status === f.status
-      })
-      .filter(
-        (p) =>
-          !q ||
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.brand?.name.toLowerCase().includes(q),
-      )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-  )
-}
+export const getProduct = (id: number) => request<Product>('GET', `/api/products/${id}`)
 
-export async function productCounts(): Promise<Record<ProductType | 'ALL', number>> {
-  await latency(80)
-  const live = liveProducts()
-  return {
-    ALL: live.length,
-    BAG: live.filter((p) => p.type === 'BAG').length,
-    COSMETIC: live.filter((p) => p.type === 'COSMETIC').length,
-    OTHER: live.filter((p) => p.type === 'OTHER').length,
-  }
-}
+export const listBrands = () => request<Brand[]>('GET', '/api/brands')
 
-export async function getProduct(id: number): Promise<Product> {
-  await latency()
-  const p = liveProducts().find((x) => x.id === id)
-  if (!p) throw new Error('ไม่พบสินค้า')
-  return clone(p)
-}
+export const suggestSku = async (type: ProductType) =>
+  (await request<SkuSuggestion>('GET', '/api/products/suggest-sku', { query: { type } })).sku
 
-export async function listBrands(): Promise<Brand[]> {
-  await latency(60)
-  return clone([...brands].sort((a, b) => a.name.localeCompare(b.name)))
-}
+export const createProduct = (input: ProductInput) => request<Product>('POST', '/api/products', { json: input })
 
-function resolveBrand(name: string | null): Brand | null {
-  const n = name?.trim()
-  if (!n) return null
-  const found = brands.find((b) => b.name.toLowerCase() === n.toLowerCase())
-  if (found) return found
-  const created = { id: brands.length + 1, name: n }
-  brands.push(created)
-  return created
-}
+export const updateProduct = (id: number, input: ProductInput) =>
+  request<Product>('PUT', `/api/products/${id}`, { json: input })
 
-function applyInput(target: Product, input: ProductInput) {
-  target.sku = input.sku.trim() || target.sku
-  target.name = input.name.trim()
-  target.brand = resolveBrand(input.brandName)
-  target.description = input.description?.trim() || null
-  target.price = input.price
-  target.costPrice = input.costPrice
-  target.quantity = input.quantity
-  target.status = input.status
-  target.images = input.images.map((img, i) => ({ id: i + 1, url: img.url, publicId: img.publicId, sortOrder: i }))
-  target.bag = target.type === 'BAG' ? input.bag : null
-  target.cosmetic = target.type === 'COSMETIC' ? input.cosmetic : null
-  target.updatedAt = new Date().toISOString()
-}
+/** Soft delete: past sales keep their snapshot of the product */
+export const deleteProduct = (id: number) => request<void>('DELETE', `/api/products/${id}`)
 
-export async function suggestSku(type: ProductType): Promise<string> {
-  await latency(40)
-  return nextSku(type)
-}
-
-export async function createProduct(input: ProductInput): Promise<Product> {
-  await latency(450)
-  if (products.some((p) => p.sku === input.sku.trim())) throw new Error(`รหัสสินค้า ${input.sku} มีอยู่แล้ว`)
-  const now = new Date().toISOString()
-  const p: Product = {
-    id: Math.max(...products.map((x) => x.id)) + 1,
-    sku: input.sku,
-    type: input.type,
-    name: '',
-    brand: null,
-    description: null,
-    price: 0,
-    costPrice: null,
-    quantity: 0,
-    status: 'ACTIVE',
-    images: [],
-    bag: null,
-    cosmetic: null,
-    createdAt: now,
-    updatedAt: now,
-  }
-  applyInput(p, input)
-  products.push(p)
-  return clone(p)
-}
-
-export async function updateProduct(id: number, input: ProductInput): Promise<Product> {
-  await latency(450)
-  const p = liveProducts().find((x) => x.id === id)
-  if (!p) throw new Error('ไม่พบสินค้า')
-  if (products.some((x) => x.id !== id && x.sku === input.sku.trim())) throw new Error(`รหัสสินค้า ${input.sku} มีอยู่แล้ว`)
-  applyInput(p, input)
-  return clone(p)
-}
-
-/** Soft delete (sets deleted_at on the backend) */
-export async function deleteProduct(id: number): Promise<void> {
-  await latency(350)
-  deletedProductIds.add(id)
-}
-
-/** Mock upload — the backend will send the file to Cloudinary and return its url + public_id */
-export async function uploadImage(file: File): Promise<{ url: string; publicId: string }> {
-  await latency(600)
-  return { url: URL.createObjectURL(file), publicId: `local/${crypto.randomUUID()}` }
+export function uploadImage(file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request<UploadedImage>('POST', '/api/uploads/images', { form })
 }
 
 // ------------------------------------------------------------------ orders (read-only)
-export interface OrderFilters {
-  range: DateRange
-  search?: string
-  channel?: SalesChannel | 'ALL'
-  status?: OrderStatus | 'ALL'
-}
+export type OrderFilters = OrderListQuery
 
-const withImages = (o: Order): Order => ({
-  ...o,
-  items: o.items.map((it) => ({
-    ...it,
-    imageUrl: it.productId ? (products.find((p) => p.id === it.productId)?.images[0]?.url ?? null) : null,
-  })),
-})
+export const listOrders = (f: OrderFilters) =>
+  request<OrderList>('GET', '/api/orders', {
+    query: { range: f.range, search: f.search?.trim(), channel: f.channel, status: f.status, limit: f.limit, offset: f.offset },
+  })
 
-export async function listOrders(f: OrderFilters): Promise<Order[]> {
-  await latency()
-  const q = f.search?.trim().toLowerCase()
-  const from = f.range.from.getTime()
-  const to = f.range.to.getTime()
-  return clone(
-    orders
-      .filter((o) => {
-        const t = new Date(o.orderedAt).getTime()
-        return t >= from && t < to
-      })
-      .filter((o) => !f.channel || f.channel === 'ALL' || o.channel === f.channel)
-      .filter((o) => !f.status || f.status === 'ALL' || o.status === f.status)
-      .filter(
-        (o) =>
-          !q ||
-          o.orderNo.toLowerCase().includes(q) ||
-          o.customer?.name.toLowerCase().includes(q) ||
-          o.customer?.phone?.includes(q) ||
-          o.items.some((it) => it.productName.toLowerCase().includes(q)),
-      )
-      .map(withImages),
-  )
-}
-
-export async function getOrder(id: number): Promise<Order> {
-  await latency(150)
-  const o = orders.find((x) => x.id === id)
-  if (!o) throw new Error('ไม่พบออเดอร์')
-  return clone(withImages(o))
-}
+export const getOrder = (id: number) => request<Order>('GET', `/api/orders/${id}`)
 
 // ------------------------------------------------------------------ customers
-export async function listCustomers(search?: string): Promise<CustomerSummary[]> {
-  await latency()
-  const q = search?.trim().toLowerCase()
-  return customers
-    .filter(
-      (c) =>
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.phone?.includes(q) ||
-        c.socialHandle?.toLowerCase().includes(q) ||
-        c.email?.toLowerCase().includes(q),
-    )
-    .map((c) => {
-      const own = orders.filter((o) => o.customer?.id === c.id && o.status !== 'CANCELLED')
-      return {
-        ...c,
-        orderCount: own.length,
-        totalSpent: own.reduce((s, o) => s + o.total, 0),
-        lastOrderedAt: own[0]?.orderedAt ?? null,
-      }
-    })
-    .sort((a, b) => b.totalSpent - a.totalSpent)
-}
+export const listCustomers = (search?: string) =>
+  request<CustomerSummary[]>('GET', '/api/customers', { query: { search: search?.trim() } })
 
-export async function getCustomerOrders(customerId: number): Promise<Order[]> {
-  await latency(150)
-  return clone(orders.filter((o) => o.customer?.id === customerId))
-}
+export const getCustomerOrders = (customerId: number) => request<Order[]>('GET', `/api/customers/${customerId}/orders`)
 
 // ------------------------------------------------------------------ reports
-export async function getReport(preset: RangePreset) {
-  await latency(300)
-  const range = rangeFromPreset(preset)
-  const g = granularityFor(preset)
-  const current = revenueOrders(orders, range)
-  const prev = revenueOrders(orders, previousRange(range))
-  const summary = summarize(current)
-  const prevSummary = summarize(prev)
-  return {
-    range,
-    granularity: g,
-    summary,
-    deltas: {
-      revenue: delta(summary.revenue, prevSummary.revenue),
-      orderCount: delta(summary.orderCount, prevSummary.orderCount),
-      avgOrder: delta(summary.avgOrder, prevSummary.avgOrder),
-      grossProfit: delta(summary.grossProfit, prevSummary.grossProfit),
-    },
-    series: timeSeries(current, range, g),
-    byType: byType(current, (t) => PRODUCT_TYPE_LABEL[t]),
-    byChannel: byChannel(current, (c) => CHANNEL_LABEL[c]),
-    byBrand: byBrand(current),
-    topProducts: topProducts(current, 10),
-  }
-}
-export type Report = Awaited<ReturnType<typeof getReport>>
+export const getReport = (range: RangePreset) => request<Report>('GET', '/api/reports', { query: { range } })
 
-// ------------------------------------------------------------------ dashboard
-export async function getDashboard(preset: RangePreset) {
-  const report = await getReport(preset)
-  const live = liveProducts()
-  const stockValue = live.reduce((s, p) => s + p.quantity * (p.costPrice ?? 0), 0)
-  const retailValue = live.reduce((s, p) => s + p.quantity * p.price, 0)
-  const forSale = live.filter((p) => p.status === 'ACTIVE' && p.quantity > 0).length
-  const lowStock = live
-    .filter((p) => p.type !== 'BAG' && p.status === 'ACTIVE' && p.quantity <= LOW_STOCK_THRESHOLD)
-    .sort((a, b) => a.quantity - b.quantity)
-  const expiring = live
-    .filter((p) => p.cosmetic?.expiresAt && daysUntil(p.cosmetic.expiresAt) <= EXPIRY_WARNING_DAYS)
-    .sort((a, b) => a.cosmetic!.expiresAt!.localeCompare(b.cosmetic!.expiresAt!))
-  return {
-    ...report,
-    stock: { stockValue, retailValue, forSale, total: live.length },
-    lowStock: clone(lowStock),
-    expiring: clone(expiring),
-    recentOrders: clone(orders.slice(0, 6).map(withImages)),
-  }
-}
-export type Dashboard = Awaited<ReturnType<typeof getDashboard>>
+export const getDashboard = (range: RangePreset) => request<Dashboard>('GET', '/api/dashboard', { query: { range } })

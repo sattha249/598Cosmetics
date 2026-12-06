@@ -78,7 +78,7 @@
 
 **ทำไมเปลี่ยนจาก Ant Design เป็น Tailwind + Radix (my call):** ผู้ใช้ต้องการหน้าตาที่ไม่เหมือน template สำเร็จรูป และมือถือต้องดี — Ant Design หน้าตาจำง่ายว่าเป็น AntD และตารางบนมือถือใช้ยาก ส่วน Tailwind + Radix คุมหน้าตาได้ทั้งหมด
 
-**ข้อมูลระหว่างพัฒนา:** frontend ทำก่อน backend จึงใช้ mock data ในโค้ด frontend (ชั้น `api` ที่สลับไปเรียก backend จริงได้ทีหลัง) — mock data มีไว้พัฒนาหน้าจอเท่านั้น ไม่ใช่ข้อมูลที่ใช้โชว์
+**ข้อมูลระหว่างพัฒนา:** frontend เรียก backend จริงแล้ว ข้อมูลตัวอย่างสำหรับพัฒนาอยู่ที่ `backend/prisma/demo-data.ts` ใส่ได้เฉพาะฐานข้อมูลในเครื่องด้วย `npm run db:demo` ไม่ใช่ข้อมูลที่ใช้โชว์
 
 ## 6. หน้าจอ
 
@@ -317,9 +317,40 @@ index: `order_id`, `product_id` · ไม่มี `updated_at`
 - วิธีอัปโหลดรูป (ผ่าน backend หรือ signed upload ตรงจาก browser)
 - รูปแบบการสร้าง `order_no` / `sku`
 - seed script สร้าง admin คนแรก (email/password จาก env)
-- mock data ของ frontend อยู่ใน `frontend/src/mocks/` ใช้ตอนพัฒนาหน้าจอเท่านั้น — ข้อมูลยอดขายใน DB ที่ใช้โชว์คือข้อมูลจริงที่เจ้าของร้านใส่เอง
+- ข้อมูลตัวอย่าง (`backend/prisma/demo-data.ts`) ใช้ตอนพัฒนาเท่านั้น script ไม่ยอมใส่ลงฐานข้อมูลที่ไม่ได้อยู่ในเครื่อง — ข้อมูลยอดขายใน DB ที่ใช้โชว์คือข้อมูลจริงที่เจ้าของร้านใส่เอง
 - version ของ library ต่าง ๆ
 
 ## 11. คำถามที่ยังเปิดอยู่
 
 - (ปิดแล้ว) ข้อมูลการขายเป็นระดับออเดอร์ แยก `orders` / `order_items` — เจ้าของร้านใส่ข้อมูลเองตาม schema นี้
+
+## 12. API (ทำแล้ว)
+
+รูปแบบ request/response ทุกเส้นอยู่ใน `backend/src/contract.ts` ไฟล์เดียว frontend ใช้ type จากไฟล์นี้ (`frontend/src/lib/types.ts`) ถ้าสองฝั่งไม่ตรงกัน compile จะไม่ผ่าน
+
+- ทุกเส้นใต้ `/api` ต้องส่ง `Authorization: Bearer <token>` ยกเว้น login
+- error ทุกเส้นเป็น `{ error: { code, message, fields? } }` ข้อความเป็นภาษาไทย
+- `GET /health` ตอบ `ok` และไม่แตะฐานข้อมูล ใช้กับตัว ping กันเซิร์ฟเวอร์หลับ
+
+| เส้น | ทำอะไร |
+|---|---|
+| `POST /api/auth/login`, `GET /api/auth/me` | เข้าสู่ระบบ (ผิดเกิน 10 ครั้งใน 15 นาทีต่อ IP จะถูกพัก), ข้อมูลผู้ใช้ |
+| `GET /api/products?search&type&status` | รายการสินค้า (`status=SOLD_OUT` คือจำนวน 0) |
+| `GET /api/products/counts`, `GET /api/products/suggest-sku?type` | จำนวนต่อหมวด, รหัสสินค้าถัดไป (`BAG-00001`, `COS-…`, `OTH-…`) |
+| `GET/PUT/DELETE /api/products/:id`, `POST /api/products` | ดู / แก้ / ลบแบบ soft delete / เพิ่ม — รหัสซ้ำได้ 409 |
+| `GET /api/brands` | แบรนด์ทั้งหมด (ตอนบันทึกสินค้า จับคู่ชื่อแบรนด์แบบไม่สนตัวพิมพ์ หรือสร้างใหม่) |
+| `POST /api/uploads/images` | อัปโหลดรูป (multipart ช่อง `file`, JPG/PNG/WebP/AVIF, ≤ 5 MB) ได้ `{ url, publicId }` |
+| `GET /api/orders?range&channel&status&search&limit&offset` | รายการขายทีละหน้า (40) พร้อมยอดรวมทุกหน้า |
+| `GET /api/orders/:id` | ออเดอร์เดียวพร้อมรายการสินค้า |
+| `GET /api/customers?search`, `GET /api/customers/:id/orders` | ลูกค้าพร้อมยอดซื้อ (ไม่นับที่ยกเลิก), ออเดอร์ของลูกค้า |
+| `GET /api/reports?range`, `GET /api/dashboard?range` | รายงานและหน้าภาพรวม คำนวณที่ server ตามข้อ 8 |
+
+`range` คือ `7d`, `30d`, `90d`, `12m`, `ytd` นับเป็นวันตามเวลาไทย (Asia/Bangkok) จบที่สิ้นวันนี้
+
+การตัดสินใจของผู้ build (my call):
+- อัปโหลดรูปผ่าน backend ไป Cloudinary ถ้าไม่ได้ตั้ง `CLOUDINARY_URL` ตอนพัฒนาจะเก็บไฟล์ไว้ใน `backend/uploads/` แต่บน production จะไม่ยอมเก็บลงดิสก์ เพราะดิสก์ของ Render หายทุกครั้งที่ deploy
+- ตรวจไฟล์รูปจากเนื้อไฟล์จริง ไม่เชื่อชื่อไฟล์หรือ type ที่ browser ส่งมา
+- เวลาแก้สินค้าแล้วเอารูปออก จะลบไฟล์รูปนั้นออกจากที่เก็บด้วย ถ้าไม่มีสินค้าอื่นใช้รูปนั้นอยู่ แต่เวลาลบสินค้า (soft delete) จะเก็บรูปไว้
+- ฐานข้อมูลบังคับ `total = subtotal + shipping_fee`, จำนวนสต็อกห้ามติดลบ, จำนวนในรายการขายต้องมากกว่า 0 (CHECK constraint)
+- หน้า dashboard แจ้งเตือนเฉพาะเครื่องสำอางที่ใกล้หมดอายุและยังมีของ (จำนวน > 0)
+

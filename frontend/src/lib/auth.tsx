@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
-import { login as apiLogin, type SessionUser } from '@/lib/api'
+import { useQueryClient } from '@tanstack/react-query'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { login as apiLogin, setUnauthorizedHandler, TOKEN_KEY, type SessionUser } from '@/lib/api'
 
-const TOKEN_KEY = '598.token'
 const USER_KEY = '598.user'
 
 interface AuthState {
@@ -23,6 +23,7 @@ function readUser(): SessionUser | null {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient()
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY))
   const [user, setUser] = useState<SessionUser | null>(readUser)
 
@@ -39,7 +40,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(USER_KEY)
     setToken(null)
     setUser(null)
-  }, [])
+    // nothing from this session should show for the next person who signs in
+    queryClient.clear()
+  }, [queryClient])
+
+  // An expired or revoked session sends the user back to the login page
+  useEffect(() => {
+    setUnauthorizedHandler(signOut)
+    return () => setUnauthorizedHandler(null)
+  }, [signOut])
 
   const value = useMemo(() => ({ user, token, signIn, signOut }), [user, token, signIn, signOut])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

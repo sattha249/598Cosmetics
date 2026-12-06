@@ -1,6 +1,6 @@
 import { MagnifyingGlassIcon, ReceiptIcon } from '@phosphor-icons/react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
+import { useDeferredValue, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { OrderStatusBadge } from '@/components/product/badges'
@@ -8,9 +8,9 @@ import { ProductThumb } from '@/components/product/ProductThumb'
 import { Button } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/field'
 import { Card, EmptyState, Segmented, Skeleton } from '@/components/ui/primitives'
-import { RANGE_LABEL, rangeFromPreset, summarize, type RangePreset } from '@/lib/analytics'
+import { RANGE_LABEL, type RangePreset } from '@/lib/analytics'
 import { listOrders } from '@/lib/api'
-import { CHANNEL_LABEL, CHANNELS, ORDER_STATUS_LABEL, ORDER_STATUSES, REVENUE_STATUSES } from '@/lib/constants'
+import { CHANNEL_LABEL, CHANNELS, ORDER_STATUS_LABEL, ORDER_STATUSES } from '@/lib/constants'
 import { date, dateTime, money, number } from '@/lib/format'
 import type { Order, OrderStatus, SalesChannel } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -25,9 +25,7 @@ export function SalesPage() {
   const [channel, setChannel] = useState<SalesChannel | 'ALL'>('ALL')
   const [status, setStatus] = useState<OrderStatus | 'ALL'>('ALL')
   const [search, setSearch] = useState('')
-  const [limit, setLimit] = useState(PAGE)
   const deferredSearch = useDeferredValue(search)
-  const range = useMemo(() => rangeFromPreset(preset), [preset])
 
   const openId = params.get('order') ? Number(params.get('order')) : null
   const setOpen = (id: number | null) => {
@@ -37,14 +35,22 @@ export function SalesPage() {
     setParams(next, { replace: true })
   }
 
-  const { data, isPending, isPlaceholderData } = useQuery({
+  // Pages of 40 from the API; "แสดงเพิ่ม" fetches the next page. Totals cover every page.
+  const { data, isPending, isPlaceholderData, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['orders', preset, channel, status, deferredSearch],
-    queryFn: () => listOrders({ range, channel, status, search: deferredSearch }),
+    queryFn: ({ pageParam }) =>
+      listOrders({ range: preset, channel, status, search: deferredSearch, limit: PAGE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0)
+      return loaded < last.total ? loaded : undefined
+    },
     placeholderData: keepPreviousData,
   })
-  const orders = data ?? []
-  const summary = summarize(orders.filter((o) => REVENUE_STATUSES.includes(o.status)))
-  const shown = orders.slice(0, limit)
+  const shown = data?.pages.flatMap((p) => p.items) ?? []
+  const first = data?.pages[0]
+  const total = first?.total ?? 0
+  const summary = first?.summary ?? { revenue: 0, itemsSold: 0 }
 
   return (
     <div className="animate-fade-up">
@@ -54,10 +60,7 @@ export function SalesPage() {
         <Segmented
           ariaLabel="ช่วงเวลา"
           value={preset}
-          onChange={(v) => {
-            setPreset(v)
-            setLimit(PAGE)
-          }}
+          onChange={setPreset}
           options={PRESETS.map((p) => ({ value: p, label: RANGE_LABEL[p] }))}
         />
         <div className="grid flex-1 grid-cols-2 gap-2 sm:flex xl:justify-end">
@@ -105,7 +108,7 @@ export function SalesPage() {
       <Card className={cn('mb-4 grid grid-cols-3 divide-x divide-line transition-opacity', isPlaceholderData && 'opacity-60')}>
         {[
           ['ยอดขาย', money(summary.revenue)],
-          ['ออเดอร์', number(orders.length)],
+          ['ออเดอร์', number(total)],
           ['ชิ้นที่ขาย', number(summary.itemsSold)],
         ].map(([label, value]) => (
           <div key={label} className="px-4 py-4 sm:px-6">
@@ -121,7 +124,7 @@ export function SalesPage() {
             <Skeleton key={i} className="h-10" />
           ))}
         </Card>
-      ) : orders.length === 0 ? (
+      ) : shown.length === 0 ? (
         <Card>
           <EmptyState icon={<ReceiptIcon size={22} />} title="ไม่พบออเดอร์" description="ลองเปลี่ยนช่วงเวลาหรือตัวกรอง" />
         </Card>
@@ -189,11 +192,11 @@ export function SalesPage() {
 
           <div className="mt-5 flex flex-col items-center gap-2">
             <p className="text-[13px] text-ink-3">
-              แสดง {number(shown.length)} จาก {number(orders.length)} ออเดอร์
+              แสดง {number(shown.length)} จาก {number(total)} ออเดอร์
             </p>
-            {shown.length < orders.length && (
-              <Button variant="secondary" onClick={() => setLimit((l) => l + PAGE)}>
-                แสดงเพิ่ม
+            {hasNextPage && (
+              <Button variant="secondary" onClick={() => void fetchNextPage()} disabled={isFetchingNextPage}>
+                {isFetchingNextPage ? 'กำลังโหลด…' : 'แสดงเพิ่ม'}
               </Button>
             )}
           </div>
